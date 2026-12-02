@@ -1,7 +1,8 @@
-
 using MdmBilling.Data;
 using MdmBilling.Models;
 using MdmBilling.Services;
+using MdmBilling.Services.Reports;
+using MdmBilling.Services.Udil;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Identity;
@@ -11,12 +12,15 @@ using Serilog;
 
 var builder = WebApplication.CreateBuilder(args);
 
+var pathBase = builder.Environment.IsDevelopment() ? "" : "/mdmbilling";
+var cookiePath = string.IsNullOrEmpty(pathBase) ? "/" : pathBase;
+
 // Serilog configuration
 builder.Host.UseSerilog((ctx, cfg) => cfg
     .ReadFrom.Configuration(ctx.Configuration)
     .WriteTo.Console()
     .WriteTo.File(
-        "logs/mdm-.log",
+        Path.Combine(ctx.HostingEnvironment.ContentRootPath, "logs", "mdm-.log"),
         rollingInterval: RollingInterval.Day));
 
 // Database configuration
@@ -31,8 +35,7 @@ builder.Services.AddIdentity<ApplicationUser, IdentityRole>(options =>
     options.Password.RequireNonAlphanumeric = true;
 
     options.Lockout.MaxFailedAccessAttempts = 5;
-    options.Lockout.DefaultLockoutTimeSpan =
-        TimeSpan.FromMinutes(2);
+    options.Lockout.DefaultLockoutTimeSpan = TimeSpan.FromMinutes(2);
 
     options.User.RequireUniqueEmail = true;
 })
@@ -48,16 +51,31 @@ builder.Services.ConfigureApplicationCookie(options =>
     options.ExpireTimeSpan = TimeSpan.FromMinutes(30);
     options.SlidingExpiration = true;
 
+    options.Cookie.Path = cookiePath;
     options.Cookie.HttpOnly = true;
-    options.Cookie.SecurePolicy = CookieSecurePolicy.Always;
+    options.Cookie.SameSite = SameSiteMode.Lax;
+    options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
 });
 
-// Data Protection configuration
+// Antiforgery cookie configuration aligned with pathBase
+builder.Services.AddAntiforgery(options =>
+{
+    options.Cookie.Path = cookiePath;
+    options.Cookie.HttpOnly = true;
+    options.Cookie.SameSite = SameSiteMode.Lax;
+    options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
+});
+
+// Data Protection configuration (persisted inside ContentRootPath\keys)
+var configuredKeysPath = builder.Configuration["DataProtection:KeysPath"];
+var keysDir = new DirectoryInfo(
+    string.IsNullOrWhiteSpace(configuredKeysPath)
+        ? Path.Combine(builder.Environment.ContentRootPath, "keys")
+        : configuredKeysPath);
+
 builder.Services.AddDataProtection()
     .SetApplicationName("MdmBilling")
-    .PersistKeysToFileSystem(
-        new DirectoryInfo(
-            builder.Configuration["DataProtection:KeysPath"] ?? "keys"));
+    .PersistKeysToFileSystem(keysDir);
 
 // Dependency injection
 builder.Services.AddHttpContextAccessor();
@@ -66,16 +84,16 @@ builder.Services.AddScoped<AuditService>();
 builder.Services.AddScoped<UserStatusFilter>();
 builder.Services.AddScoped<UserService>();
 
-// Phase 3: Server Management
+// Server management
 builder.Services.AddSingleton<CredentialProtector>();
 builder.Services.AddScoped<ServerService>();
 
-// Batch Management
+// Batch management
 builder.Services.AddSingleton<FileStorage>();
 builder.Services.AddSingleton<ExcelBatchReader>();
 builder.Services.AddScoped<BatchService>();
 
-// Phase 5: Processing
+// Processing
 builder.Services.Configure<ProcessingOptions>(
     builder.Configuration.GetSection("Processing"));
 
@@ -83,72 +101,64 @@ builder.Services.AddSingleton<ProcessingQueue>();
 builder.Services.AddHostedService<ProcessingWorker>();
 builder.Services.AddScoped<ProcessingService>();
 
-// Phase 6: Real and Fake UDIL configuration
-builder.Services.Configure<MdmBilling.Services.Udil.UdilOptions>(
+// UDIL access: fake data or the real MySQL reader
+builder.Services.Configure<UdilOptions>(
     builder.Configuration.GetSection("Udil"));
 
-builder.Services.AddSingleton<
-    MdmBilling.Services.Udil.UdilConnectionFactory>();
+builder.Services.AddSingleton<UdilConnectionFactory>();
 
 if (builder.Configuration.GetValue<bool>("Udil:UseFake"))
 {
-    builder.Services.AddScoped<
-        MdmBilling.Services.Udil.IUdilReader,
-        MdmBilling.Services.Udil.FakeUdilReader>();
-
-    builder.Services.AddScoped<
-        MdmBilling.Services.Udil.IMeterServerLocator,
-        MdmBilling.Services.Udil.FakeMeterServerLocator>();
+    builder.Services.AddScoped<IUdilReader, FakeUdilReader>();
 }
 else
 {
-    builder.Services.AddScoped<
-        MdmBilling.Services.Udil.IUdilReader,
-        MdmBilling.Services.Udil.UdilReader>();
-
-    builder.Services.AddScoped<
-        MdmBilling.Services.Udil.IMeterServerLocator,
-        MdmBilling.Services.Udil.UdilMeterServerLocator>();
+    builder.Services.AddScoped<IUdilReader, UdilReader>();
 }
 
-builder.Services.AddSingleton<
-    MdmBilling.Services.Reports.ExcelReportWriter>();
+// Reports
+builder.Services.AddSingleton<ExcelReportWriter>();
+builder.Services.AddSingleton<PdfReportWriter>();
+builder.Services.AddSingleton<GroupExcelWriter>();
+builder.Services.AddSingleton<AbstractExcelWriter>();
+builder.Services.AddSingleton<ConsolidatedRunExcelWriter>();
+builder.Services.AddScoped<ReportService>();
 
-builder.Services.AddSingleton<
-    MdmBilling.Services.Reports.PdfReportWriter>();
-
-builder.Services.AddScoped<
-    MdmBilling.Services.ReportService>();
-
-builder.Services.Configure<EmailOptions>(builder.Configuration.GetSection("Email"));
+// Email
+builder.Services.Configure<EmailOptions>(
+    builder.Configuration.GetSection("Email"));
 builder.Services.AddScoped<EmailService>();
+
+// Dashboard
 builder.Services.AddSingleton<ServerHealthCache>();
 builder.Services.AddScoped<DashboardService>();
-
 
 // MVC configuration
 builder.Services.AddControllersWithViews(options =>
 {
-    // Require authentication for all pages.
     options.Filters.Add(
         new AuthorizeFilter(
             new AuthorizationPolicyBuilder()
                 .RequireAuthenticatedUser()
                 .Build()));
 
-    // Blocks deactivated users and handles forced password changes.
     options.Filters.AddService<UserStatusFilter>();
 });
 
 var app = builder.Build();
 
-// HTTP request pipeline
+if (!string.IsNullOrEmpty(pathBase))
+{
+    app.UsePathBase(pathBase);
+}
+
 if (!app.Environment.IsDevelopment())
 {
     app.UseExceptionHandler("/Home/Error");
-    app.UseStatusCodePages();
     app.UseHsts();
 }
+
+app.UseStatusCodePages();
 
 app.UseHttpsRedirection();
 app.UseStaticFiles();
@@ -160,12 +170,10 @@ app.UseRouting();
 app.UseAuthentication();
 app.UseAuthorization();
 
-// Default MVC route
 app.MapControllerRoute(
     name: "default",
     pattern: "{controller=Home}/{action=Index}/{id?}");
 
-// Seed database
 await DbSeeder.SeedAsync(
     app.Services,
     app.Configuration);

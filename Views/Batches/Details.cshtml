@@ -1,23 +1,30 @@
+@using MdmBilling.Models
 @model MdmBilling.ViewModels.BatchDetails
 
 @{
     ViewData["Title"] = "Batch " + Model.BatchNumber;
+    var canDownload = User.IsInRole(AppRoles.DownloadReports);
+    var completedRuns = Model.Runs
+        .Where(r => r.Status is RunStatus.Completed or RunStatus.CompletedWithErrors)
+        .ToList();
 }
 
 <h2>Batch @Model.BatchNumber</h2>
 
 @if (TempData["Ok"] is string ok)
 {
-    <div class="alert alert-success">
-        @ok
-    </div>
+    <div class="alert alert-success">@ok</div>
+}
+
+@if (TempData["Error"] is string err)
+{
+    <div class="alert alert-danger">@err</div>
 }
 
 @if (TempData["Warnings"] is string warnings)
 {
     <div class="alert alert-warning">
         <strong>Warnings:</strong>
-
         <ul class="mb-0">
             @foreach (var warning in warnings.Split(
                 Environment.NewLine,
@@ -31,9 +38,7 @@
 
 <div class="card shadow-sm mb-4">
     <div class="card-body">
-
         <h5 class="card-title mb-3">Batch information</h5>
-
         <dl class="row mb-0">
             <dt class="col-sm-3">Servers</dt>
             <dd class="col-sm-9">@string.Join(", ", Model.ServerNames)</dd>
@@ -42,9 +47,7 @@
             <dd class="col-sm-9">@Model.BatchNumber</dd>
 
             <dt class="col-sm-3">Billing date</dt>
-            <dd class="col-sm-9">
-                @(Model.BillingDate?.ToString("yyyy-MM-dd") ?? "-")
-            </dd>
+            <dd class="col-sm-9">@(Model.BillingDate?.ToString("yyyy-MM-dd") ?? "-")</dd>
 
             <dt class="col-sm-3">Meters</dt>
             <dd class="col-sm-9">@Model.MeterCount</dd>
@@ -53,10 +56,7 @@
             <dd class="col-sm-9">@(Model.FileName ?? "-")</dd>
 
             <dt class="col-sm-3">Uploaded</dt>
-            <dd class="col-sm-9">
-                @Model.CreatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm")
-            </dd>
-
+            <dd class="col-sm-9">@Model.CreatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm")</dd>
         </dl>
     </div>
 </div>
@@ -64,7 +64,7 @@
 @* Start processing - SuperAdmin and OperationalUser only *@
 @if (User.IsInRole("SuperAdmin") || User.IsInRole("OperationalUser"))
 {
-    <form asp-action="Start" asp-route-id="@Model.Id" method="post" class="col-md-6">
+    <form asp-action="Start" asp-route-id="@Model.Id" method="post" class="col-md-6 mb-4">
         <h4 style="margin-top:0">Select servers to check</h4>
         <div class="form-text mb-2">Only the ticked servers are contacted.</div>
 
@@ -87,76 +87,264 @@
                                    id="srv@(s.Id)" @(Model.SelectedServerIds.Contains(s.Id) ? "checked" : "") />
                             <label class="form-check-label" for="srv@(s.Id)">@s.Name <span
                                 class="text-muted">(@s.IpAddress)</span></label>
-                            </div>
                         </div>
-                    }
-                </div>
-                <button type="submit" class="btn btn-success">Start processing</button>
-            }
-        </form>
-    }
+                    </div>
+                }
+            </div>
+            <button type="submit" class="btn btn-success">Start processing</button>
+        }
+    </form>
+}
 
-    <h4>Processing runs</h4>
+<h4>Processing runs</h4>
 
-    <div class="table-responsive">
-        <table class="table table-sm table-striped table-bordered">
-
-            <thead class="table-light">
-                <tr>
-                    <th>Run</th>
-                    <th>Queued</th>
-                    <th>Status</th>
-                    <th>Online</th>
-                    <th>Offline</th>
-                    <th>Data available</th>
-                    <th>Data missing</th>
-                </tr>
-            </thead>
-
-            <tbody>
-                @if (Model.Runs.Count == 0)
+<div class="table-responsive mb-4">
+    <table class="table table-sm table-striped table-bordered align-middle">
+        <thead class="table-light">
+            <tr>
+                <th>Run</th>
+                <th>Queued</th>
+                <th>Status</th>
+                <th>Total meters</th>
+                <th>Online</th>
+                <th>Offline</th>
+                <th>Data available</th>
+                <th>Data missing</th>
+                @if (canDownload)
                 {
+                    <th class="text-end">Excel export</th>
+                }
+            </tr>
+        </thead>
+
+        <tbody>
+            @if (Model.Runs.Count == 0)
+            {
+                <tr>
+                    <td colspan="@(canDownload ? 9 : 8)" class="text-center text-muted">
+                        No processing runs yet.
+                    </td>
+                </tr>
+            }
+            else
+            {
+                @foreach (var r in Model.Runs)
+                {
+                    var isDone = r.Status is RunStatus.Completed or RunStatus.CompletedWithErrors;
+
                     <tr>
-                        <td colspan="7" class="text-center text-muted">
-                            No processing runs yet.
+                        <td>
+                            <a asp-controller="Batches"
+                               asp-action="Run"
+                               asp-route-id="@r.Id"
+                               class="fw-semibold text-decoration-none">
+                                #@r.Id
+                                <i class="bi bi-box-arrow-up-right"></i>
+                            </a>
                         </td>
+                        <td>@r.QueuedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm")</td>
+                        <td>@r.Status</td>
+                        <td>@r.TotalMeters</td>
+                        <td>@r.OnlineCount</td>
+                        <td>@r.OfflineCount</td>
+                        <td>@r.DataAvailableCount</td>
+                        <td>@r.DataMissingCount</td>
+
+                        @if (canDownload)
+                        {
+                            <td class="text-end text-nowrap">
+                                @if (isDone)
+                                {
+                                    <a asp-controller="Reports"
+                                       asp-action="DownloadGroupExcel"
+                                       asp-route-runId="@r.Id"
+                                       asp-route-batchId="@Model.Id"
+                                       class="btn btn-sm btn-outline-success"
+                                       title="Download Online meters with Missing daily billing data for MDC upload">
+                                        <i class="bi bi-file-earmark-excel"></i>
+                                        Group Excel
+                                    </a>
+                                }
+                                else
+                                {
+                                    <span class="text-muted small">-</span>
+                                }
+                            </td>
+                        }
                     </tr>
+                }
+            }
+        </tbody>
+    </table>
+</div>
+
+@* Dedicated Section: Online Meters with Missing Daily Data *@
+@if (completedRuns.Count > 0 && Model.SelectedRunId.HasValue && Model.OnlineMissingMeters is not null)
+{
+    var missing = Model.OnlineMissingMeters;
+
+    <div class="card shadow-sm mb-4" id="online-missing-section">
+        <div class="card-header bg-light d-flex flex-wrap justify-content-between align-items-center gap-2">
+            <div>
+                <h5 class="mb-0 d-inline">Online Meters with Missing Daily Data</h5>
+                <span class="badge bg-warning text-dark ms-2">
+                    @missing.TotalCount meter(s)
+                </span>
+                <span class="text-muted small ms-2">
+                    (Run #@Model.SelectedRunId)
+                </span>
+            </div>
+
+            @if (canDownload && missing.TotalCount > 0)
+            {
+                <a asp-controller="Reports"
+                   asp-action="DownloadGroupExcel"
+                   asp-route-runId="@Model.SelectedRunId"
+                   asp-route-batchId="@Model.Id"
+                   class="btn btn-sm btn-success">
+                    <i class="bi bi-file-earmark-excel"></i>
+                    Download Group Excel
+                </a>
+            }
+        </div>
+
+        <div class="card-body">
+            <form method="get" asp-action="Details" asp-route-id="@Model.Id" class="row g-2 mb-3 align-items-end">
+                @if (completedRuns.Count > 1)
+                {
+                    <div class="col-auto">
+                        <label for="runIdSelect" class="form-label form-label-sm mb-1">Completed run</label>
+                        <select id="runIdSelect" name="runId" class="form-select form-select-sm" onchange="this.form.submit()">
+                            @foreach (var cr in completedRuns)
+                            {
+                                <option value="@cr.Id" selected="@(cr.Id == Model.SelectedRunId)">
+                                    Run #@cr.Id (@cr.QueuedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm"))
+                                </option>
+                            }
+                        </select>
+                    </div>
                 }
                 else
                 {
-                    @foreach (var r in Model.Runs)
-                    {
-                        <tr>
-                            <td>#@r.Id</td>
-
-                            <td>
-                                @r.QueuedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm")
-                            </td>
-
-                            <td>@r.Status</td>
-
-                            <td>@r.OnlineCount</td>
-
-                            <td>@r.OfflineCount</td>
-
-                            <td>@r.DataAvailableCount</td>
-
-                            <td>@r.DataMissingCount</td>
-                        </tr>
-                    }
+                    <input type="hidden" name="runId" value="@Model.SelectedRunId" />
                 }
-            </tbody>
-        </table>
-    </div>
 
-    <a asp-action="Index" class="btn btn-secondary">
-        <i class="bi bi-arrow-left"></i>
-        Back to batches
-    </a>
-    @section Scripts {
-        <script>
-            const all = document.getElementById('allServers');
-            if (all) all.addEventListener('change', () =>
-                document.querySelectorAll('.srv').forEach(c => c.checked = all.checked));
-        </script>
-    }
+                <div class="col-sm-4">
+                    <label for="meterSearch" class="form-label form-label-sm mb-1">Search meter or server</label>
+                    <input type="text"
+                           id="meterSearch"
+                           name="search"
+                           value="@Model.Search"
+                           class="form-control form-control-sm"
+                           placeholder="Meter number, server, or group..." />
+                </div>
+
+                <div class="col-auto">
+                    <button type="submit" class="btn btn-sm btn-primary">Filter</button>
+                    @if (!string.IsNullOrWhiteSpace(Model.Search))
+                    {
+                        <a asp-action="Details"
+                           asp-route-id="@Model.Id"
+                           asp-route-runId="@Model.SelectedRunId"
+                           class="btn btn-sm btn-outline-secondary">
+                            Clear
+                        </a>
+                    }
+                </div>
+            </form>
+
+            <div class="table-responsive">
+                <table class="table table-sm table-striped table-bordered align-middle mb-2">
+                    <thead class="table-light">
+                        <tr>
+                            <th style="width: 60px;">#</th>
+                            <th>Meter Number (MSN)</th>
+                            <th>Group</th>
+                            <th>Server</th>
+                            <th>Online Status</th>
+                            <th>Daily Data Status</th>
+                            <th>Remarks</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @if (missing.Items.Count == 0)
+                        {
+                            <tr>
+                                <td colspan="7" class="text-center text-muted py-3">
+                                    @(string.IsNullOrWhiteSpace(Model.Search)
+                                        ? "All online meters in this run have daily billing data available."
+                                        : "No online missing-data meters match your search.")
+                                </td>
+                            </tr>
+                        }
+                        else
+                        {
+                            var rowOffset = (missing.Page - 1) * missing.PageSize;
+                            for (var i = 0; i < missing.Items.Count; i++)
+                            {
+                                var m = missing.Items[i];
+                                <tr>
+                                    <td class="text-muted">@(rowOffset + i + 1)</td>
+                                    <td class="fw-semibold font-monospace">@m.MeterNumber</td>
+                                    <td>@(string.IsNullOrWhiteSpace(m.GroupName) ? "-" : m.GroupName)</td>
+                                    <td>@(string.IsNullOrWhiteSpace(m.ServerName) ? "-" : m.ServerName)</td>
+                                    <td><span class="badge bg-success">@m.OnlineText</span></td>
+                                    <td><span class="badge bg-warning text-dark">@m.DataText</span></td>
+                                    <td class="text-muted small">@(m.MissingDetails ?? m.Remarks ?? "-")</td>
+                                </tr>
+                            }
+                        }
+                    </tbody>
+                </table>
+            </div>
+
+            @if (missing.TotalPages > 1)
+            {
+                <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mt-2">
+                    <span class="text-muted small">
+                        Page @missing.Page of @missing.TotalPages (@missing.TotalCount total meters)
+                    </span>
+
+                    <div class="d-flex gap-1">
+                        @if (missing.Page > 1)
+                        {
+                            <a class="btn btn-sm btn-outline-secondary"
+                               asp-action="Details"
+                               asp-route-id="@Model.Id"
+                               asp-route-runId="@Model.SelectedRunId"
+                               asp-route-search="@Model.Search"
+                               asp-route-page="@(missing.Page - 1)">
+                                Previous
+                            </a>
+                        }
+
+                        @if (missing.Page < missing.TotalPages)
+                        {
+                            <a class="btn btn-sm btn-outline-secondary"
+                               asp-action="Details"
+                               asp-route-id="@Model.Id"
+                               asp-route-runId="@Model.SelectedRunId"
+                               asp-route-search="@Model.Search"
+                               asp-route-page="@(missing.Page + 1)">
+                                Next
+                            </a>
+                        }
+                    </div>
+                </div>
+            }
+        </div>
+    </div>
+}
+
+<a asp-action="Index" class="btn btn-secondary">
+    <i class="bi bi-arrow-left"></i>
+    Back to batches
+</a>
+
+@section Scripts {
+    <script>
+        const all = document.getElementById('allServers');
+        if (all) all.addEventListener('change', () =>
+            document.querySelectorAll('.srv').forEach(c => c.checked = all.checked));
+    </script>
+}

@@ -3,10 +3,15 @@
 
 @{
     var p = Model.Progress;
+    var isMultiBatch = p.Batches != null && p.Batches.Count > 1;
+    var batchNumbersDisplay = p.Batches != null && p.Batches.Count > 0
+        ? string.Join(", ", p.Batches.Select(b => b.BatchNumber))
+        : p.BatchNumber;
 
     ViewData["Title"] = "Run #" + p.RunId;
 
     var filter = (string?)ViewBag.Filter ?? "all";
+    var selectedBatchId = (int?)ViewBag.BatchId;
 
     var filters = new[]
     {
@@ -29,15 +34,22 @@
 }
 
 <h2>
-    Batch @p.BatchNumber
+    @(isMultiBatch ? $"Batches {batchNumbersDisplay}" : $"Batch {batchNumbersDisplay}")
     <small class="text-muted">run #@p.RunId</small>
 </h2>
 
-<p>
-    <a asp-action="Details" asp-route-id="@p.BatchId">
-        Back to batch
+<div class="mb-3 d-flex flex-wrap gap-3">
+    <a asp-action="Index">
+        Back to batches
     </a>
-</p>
+
+    @if (!isMultiBatch)
+    {
+        <a asp-action="Details" asp-route-id="@p.BatchId">
+            Back to batch @p.BatchNumber
+        </a>
+    }
+</div>
 
 @if (!p.IsFinished)
 {
@@ -59,59 +71,154 @@ else
         Status: <strong>@p.Status</strong>.
         Servers checked: @p.ServersTotal,
         failed: @p.ServersFailed.
+        @if (!string.IsNullOrWhiteSpace(p.ServerNamesDisplay))
+        {
+            <span class="ms-2 text-muted">(@p.ServerNamesDisplay)</span>
+        }
     </p>
 
     @* Download reports *@
     @if (p.Status is RunStatus.Completed or RunStatus.CompletedWithErrors)
     {
-        <div class="mb-3">
-            <a class="btn btn-outline-success btn-sm" asp-controller="Reports" asp-action="Download" asp-route-runId="@p.RunId"
+        <div class="mb-3 d-flex flex-wrap gap-2">
+            <a class="btn btn-primary btn-sm"
+               asp-controller="Reports"
+               asp-action="DownloadConsolidatedRunExcel"
+               asp-route-runId="@p.RunId"
+               title="Download one consolidated Excel workbook containing summary and meter-level details for all batches in this run">
+                <i class="bi bi-file-earmark-excel"></i>
+                Download Consolidated Excel
+            </a>
+
+            <a class="btn btn-outline-success btn-sm"
+               asp-controller="Reports"
+               asp-action="Download"
+               asp-route-runId="@p.RunId"
                asp-route-format="Excel">
                 Download Excel
             </a>
 
-            <a class="btn btn-outline-danger btn-sm" asp-controller="Reports" asp-action="Download" asp-route-runId="@p.RunId"
+            <a class="btn btn-success btn-sm"
+               asp-controller="Reports"
+               asp-action="DownloadGroupExcel"
+               asp-route-runId="@p.RunId"
+               title="Download Online meters with Missing daily billing data for MDC upload">
+                Group Excel
+            </a>
+
+            <a class="btn btn-outline-danger btn-sm"
+               asp-controller="Reports"
+               asp-action="Download"
+               asp-route-runId="@p.RunId"
                asp-route-format="Pdf">
                 Download PDF
             </a>
         </div>
     }
 
-    @* Run statistics *@
-    <div class="table-responsive">
+    @* Overall run statistics *@
+    <div class="table-responsive mb-3">
         <table class="table table-sm table-bordered w-auto">
             <tbody>
                 <tr>
                     <td>Total meters</td>
-                    <td>@p.TotalMeters</td>
+                    <td class="fw-semibold">@p.TotalMeters.ToString("N0")</td>
 
                     <td class="ps-4">Online</td>
-                    <td>@p.OnlineCount</td>
+                    <td class="fw-semibold">@p.OnlineCount.ToString("N0")</td>
 
                     <td class="ps-4">Offline</td>
-                    <td>@p.OfflineCount</td>
+                    <td class="fw-semibold">@p.OfflineCount.ToString("N0")</td>
                 </tr>
 
                 <tr>
                     <td>Data available</td>
-                    <td>@p.DataAvailableCount</td>
+                    <td class="fw-semibold">@p.DataAvailableCount.ToString("N0")</td>
 
                     <td class="ps-4">Data missing</td>
-                    <td>@p.DataMissingCount</td>
+                    <td class="fw-semibold">@p.DataMissingCount.ToString("N0")</td>
 
                     <td class="ps-4">Not found / not checked</td>
-                    <td>@p.NotFoundCount / @p.NotCheckedCount</td>
+                    <td class="fw-semibold">@p.NotFoundCount.ToString("N0") / @p.NotCheckedCount.ToString("N0")</td>
                 </tr>
             </tbody>
         </table>
     </div>
 
+    @* Batch-wise breakdown for all batches included in this processing run *@
+    @if (p.Batches != null && p.Batches.Count > 0)
+    {
+        <div class="card shadow-sm mb-3">
+            <div class="card-header bg-light d-flex justify-content-between align-items-center">
+                <h6 class="mb-0">Batches Included in Run #@p.RunId (@p.Batches.Count)</h6>
+                @if (selectedBatchId.HasValue)
+                {
+                    <a class="btn btn-sm btn-outline-secondary"
+                       asp-action="Run"
+                       asp-route-id="@p.RunId"
+                       asp-route-filter="@filter">
+                        Show all batches
+                    </a>
+                }
+            </div>
+            <div class="table-responsive">
+                <table class="table table-sm table-striped table-bordered align-middle mb-0">
+                    <thead class="table-light">
+                        <tr>
+                            <th>Batch</th>
+                            <th>Billing date</th>
+                            <th class="text-end">Total meters</th>
+                            <th class="text-end">Online</th>
+                            <th class="text-end">Offline</th>
+                            <th class="text-end">Data available</th>
+                            <th class="text-end">Data missing</th>
+                            <th class="text-end">Not found / not checked</th>
+                            <th class="text-end">Action</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var b in p.Batches)
+                        {
+                            var isSelectedRow = selectedBatchId == b.BatchId;
+                            <tr class="@(isSelectedRow ? "table-primary" : "")">
+                                <td class="fw-semibold">
+                                    <a asp-action="Details" asp-route-id="@b.BatchId" class="text-decoration-none">
+                                        @b.BatchNumber
+                                    </a>
+                                </td>
+                                <td>@(b.BillingDate?.ToString("yyyy-MM-dd") ?? "-")</td>
+                                <td class="text-end">@b.TotalMeters.ToString("N0")</td>
+                                <td class="text-end">@b.OnlineCount.ToString("N0")</td>
+                                <td class="text-end">@b.OfflineCount.ToString("N0")</td>
+                                <td class="text-end">@b.DataAvailableCount.ToString("N0")</td>
+                                <td class="text-end">@b.DataMissingCount.ToString("N0")</td>
+                                <td class="text-end">@b.NotFoundCount.ToString("N0") / @b.NotCheckedCount.ToString("N0")</td>
+                                <td class="text-end text-nowrap">
+                                    <a class="btn btn-sm @(isSelectedRow ? "btn-primary" : "btn-outline-primary")"
+                                       asp-action="Run"
+                                       asp-route-id="@p.RunId"
+                                       asp-route-filter="@filter"
+                                       asp-route-batchId="@(isSelectedRow ? null : b.BatchId)">
+                                        @(isSelectedRow ? "Showing meters" : "Filter meters")
+                                    </a>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    }
+
     @* Meter filters *@
     <div class="mb-3 d-flex flex-wrap gap-2">
         @foreach (var (key, label) in filters)
         {
-            <a class="btn btn-sm @(filter == key ? "btn-primary" : "btn-outline-primary")" asp-action="Run"
-               asp-route-id="@p.RunId" asp-route-filter="@key">
+            <a class="btn btn-sm @(filter == key ? "btn-primary" : "btn-outline-primary")"
+               asp-action="Run"
+               asp-route-id="@p.RunId"
+               asp-route-filter="@key"
+               asp-route-batchId="@selectedBatchId">
                 @label
             </a>
         }
@@ -122,6 +229,10 @@ else
         <table class="table table-sm table-striped table-bordered">
             <thead class="table-light">
                 <tr>
+                    @if (isMultiBatch)
+                    {
+                        <th>Batch</th>
+                    }
                     <th>Meter</th>
                     <th>Group</th>
                     <th>Server</th>
@@ -135,7 +246,7 @@ else
                 @if (Model.Results?.Items == null || !Model.Results.Items.Any())
                 {
                     <tr>
-                        <td colspan="6" class="text-center text-muted">
+                        <td colspan="@(isMultiBatch ? 7 : 6)" class="text-center text-muted">
                             No meter results found for this filter.
                         </td>
                     </tr>
@@ -145,6 +256,10 @@ else
                     @foreach (var r in Model.Results.Items)
                     {
                         <tr>
+                            @if (isMultiBatch)
+                            {
+                                <td class="fw-semibold">@r.BatchNumber</td>
+                            }
                             <td>@r.MeterNumber</td>
                             <td>@r.GroupName</td>
                             <td>@r.ServerName</td>
@@ -165,7 +280,11 @@ else
 
             @if (Model.Results.Page > 1)
             {
-                <a class="btn btn-sm btn-outline-secondary" asp-action="Run" asp-route-id="@p.RunId" asp-route-filter="@filter"
+                <a class="btn btn-sm btn-outline-secondary"
+                   asp-action="Run"
+                   asp-route-id="@p.RunId"
+                   asp-route-filter="@filter"
+                   asp-route-batchId="@selectedBatchId"
                    asp-route-page="@(Model.Results.Page - 1)">
                     Previous
                 </a>
@@ -178,7 +297,11 @@ else
 
             @if (Model.Results.Page < Model.Results.TotalPages)
             {
-                <a class="btn btn-sm btn-outline-secondary" asp-action="Run" asp-route-id="@p.RunId" asp-route-filter="@filter"
+                <a class="btn btn-sm btn-outline-secondary"
+                   asp-action="Run"
+                   asp-route-id="@p.RunId"
+                   asp-route-filter="@filter"
+                   asp-route-batchId="@selectedBatchId"
                    asp-route-page="@(Model.Results.Page + 1)">
                     Next
                 </a>

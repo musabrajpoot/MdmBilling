@@ -1,5 +1,20 @@
 using MdmBilling.Models;
+
 namespace MdmBilling.ViewModels;
+
+public class RunBatchSummaryItem
+{
+    public int BatchId { get; set; }
+    public string BatchNumber { get; set; } = "";
+    public DateTime? BillingDate { get; set; }
+    public int TotalMeters { get; set; }
+    public int OnlineCount { get; set; }
+    public int OfflineCount { get; set; }
+    public int DataAvailableCount { get; set; }
+    public int DataMissingCount { get; set; }
+    public int NotFoundCount { get; set; }
+    public int NotCheckedCount { get; set; }
+}
 
 public class RunProgress
 {
@@ -7,6 +22,8 @@ public class RunProgress
     public int BatchId { get; set; }
     public string BatchNumber { get; set; } = "";
     public DateTime? BillingDate { get; set; }
+    public string ServerNamesDisplay { get; set; } = "";
+    public List<RunBatchSummaryItem> Batches { get; set; } = new();
     public RunStatus Status { get; set; }
     public int TotalMeters { get; set; }
     public int OnlineCount { get; set; }
@@ -22,13 +39,16 @@ public class RunProgress
     public DateTime? StartedAt { get; set; }
     public DateTime? EndedAt { get; set; }
     public bool IsFinished => Status is RunStatus.Completed or
-    RunStatus.CompletedWithErrors
-    or RunStatus.Failed or RunStatus.Interrupted;
+        RunStatus.CompletedWithErrors or
+        RunStatus.Failed or RunStatus.Interrupted;
     public int Percent => IsFinished ? 100 : ServersTotal == 0 ? 0 :
-    ServersDone * 100 / ServersTotal;
+        ServersDone * 100 / ServersTotal;
 }
+
 public class MeterResultRow
 {
+    public int BatchId { get; set; }
+    public string BatchNumber { get; set; } = "";
     public string MeterNumber { get; set; } = "";
     public string? GroupName { get; set; }
     public string? ServerName { get; set; }
@@ -38,15 +58,15 @@ public class MeterResultRow
     public string? MissingDetails { get; set; }
     public string? Remarks { get; set; }
     public bool NeedsAttention => !(Found && Online == OnlineStatus.Online &&
-    Data == DataStatus.Available);
+        Data == DataStatus.Available);
     public string OnlineText => !Found && Online == OnlineStatus.Unknown ?
-    "Not found" : Online switch
-    {
-        OnlineStatus.Online => "Online",
-        OnlineStatus.Offline => "Offline",
-        OnlineStatus.NotChecked => "Not checked",
-        _ => "Unknown"
-    };
+        "Not found" : Online switch
+        {
+            OnlineStatus.Online => "Online",
+            OnlineStatus.Offline => "Offline",
+            OnlineStatus.NotChecked => "Not checked",
+            _ => "Unknown"
+        };
     public string DataText => Data switch
     {
         DataStatus.Available => "Available",
@@ -55,6 +75,7 @@ public class MeterResultRow
         _ => "Unknown"
     };
 }
+
 public class PagedResult<T>
 {
     public List<T> Items { get; set; } = new();
@@ -62,8 +83,9 @@ public class PagedResult<T>
     public int PageSize { get; set; }
     public int TotalCount { get; set; }
     public int TotalPages => Math.Max(1, (int)Math.Ceiling(TotalCount /
-    (double)PageSize));
+        (double)PageSize));
 }
+
 public class RunViewModel
 {
     public RunProgress Progress { get; set; } = null!;

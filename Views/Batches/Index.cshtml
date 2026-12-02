@@ -1,73 +1,277 @@
-@model List<MdmBilling.ViewModels.BatchListItem>
+@using MdmBilling.Models
+@model MdmBilling.ViewModels.BatchIndexViewModel
 
 @{
     ViewData["Title"] = "Batches";
+
+    var canRun = User.IsInRole("SuperAdmin") ||
+                 User.IsInRole("OperationalUser");
+
+    var canDownload = User.IsInRole(AppRoles.DownloadReports);
+    var showCheckboxes = canRun || canDownload;
+
+    var hasActiveRuns = Model.Batches.Any(b => b.LatestRunStatus is RunStatus.Queued or RunStatus.Running);
+    var hasUnprocessed = Model.Batches.Any(b => b.LatestRunStatus is null);
+    var hasCompletedRuns = Model.Batches.Any(b => b.LatestRunStatus is RunStatus.Completed or RunStatus.CompletedWithErrors);
 }
 
-<div class="d-flex justify-content-between align-items-center mb-3">
-    <h2>Batches</h2>
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+    <h2 class="mb-0">Batches</h2>
 
-    @if (User.IsInRole("SuperAdmin") ||
-         User.IsInRole("OperationalUser"))
-    {
-        <a class="btn btn-primary" asp-action="Upload">
-            Upload batch
-        </a>
-    }
+    <div class="d-flex flex-wrap gap-2">
+        @if (canDownload)
+        {
+            <button type="button"
+                    id="btnDownloadAllAbstract"
+                    class="btn btn-outline-success"
+                    @(hasCompletedRuns ? "" : "disabled")
+                    title="Download consolidated Excel abstract of all completed batch processing runs in the system">
+                <span class="spinner-border spinner-border-sm d-none me-1" id="spinnerAllAbstract" role="status" aria-hidden="true"></span>
+                <i class="bi bi-file-earmark-excel"></i>
+                Download All Batches Abstract (Excel)
+            </button>
+        }
+
+        @if (canRun)
+        {
+            <a class="btn btn-primary" asp-action="Upload">
+                Upload batches
+            </a>
+        }
+    </div>
 </div>
 
 @if (TempData["Ok"] is string ok)
 {
-    <div class="alert alert-success">
-        @ok
+    <div class="alert alert-success">@ok</div>
+}
+
+@if (TempData["Warn"] is string warn)
+{
+    <div class="alert alert-warning">@warn</div>
+}
+
+@if (TempData["Error"] is string err)
+{
+    <div class="alert alert-danger">@err</div>
+}
+
+<div id="abstractAlert" class="alert alert-danger d-none" role="alert"></div>
+
+@if (hasActiveRuns)
+{
+    <div class="alert alert-info py-2 d-flex justify-content-between align-items-center">
+        <span>Batch runs are currently queued or running. This page refreshes automatically every 10 seconds.</span>
+        <span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span>
+    </div>
+}
+
+@if (canRun && Model.Batches.Count > 0)
+{
+    <div class="card mb-3">
+        <div class="card-body">
+            <h5 class="card-title mb-2">Process batches</h5>
+
+            @if (Model.Servers.Count == 0)
+            {
+                <div class="alert alert-warning mb-0">
+                    There are no active servers. Add a server before processing batches.
+                </div>
+            }
+            else
+            {
+                <form id="processManyForm" asp-action="StartMany" method="post">
+                    @Html.AntiForgeryToken()
+
+                    <div class="mb-2">
+                        <div class="d-flex justify-content-between align-items-center mb-1">
+                            <span class="fw-semibold">Servers to check:</span>
+                            <div class="form-check mb-0">
+                                <input class="form-check-input" type="checkbox" id="allServers" checked />
+                                <label class="form-check-label fw-semibold" for="allServers">Select all servers</label>
+                            </div>
+                        </div>
+
+                        <div class="row">
+                            @foreach (var s in Model.Servers)
+                            {
+                                <div class="col-md-4 col-lg-3">
+                                    <div class="form-check">
+                                        <input class="form-check-input srv-chk"
+                                               type="checkbox"
+                                               name="selectedServerIds"
+                                               value="@s.Id"
+                                               id="srv@(s.Id)"
+                                               checked />
+                                        <label class="form-check-label" for="srv@(s.Id)">
+                                            @s.Name <span class="text-muted small">(@s.IpAddress)</span>
+                                        </label>
+                                    </div>
+                                </div>
+                            }
+                        </div>
+                    </div>
+
+                    <div class="d-flex flex-wrap gap-2 mt-3">
+                        <button type="submit" id="btnProcessSelected" class="btn btn-success">
+                            Process selected
+                        </button>
+
+                        <button type="button"
+                                id="btnProcessUnprocessed"
+                                class="btn btn-outline-success"
+                                @(hasUnprocessed ? "" : "disabled")>
+                            Process all not processed
+                        </button>
+                    </div>
+                </form>
+            }
+        </div>
+    </div>
+}
+
+@if (canDownload && Model.Batches.Count > 0)
+{
+    <div class="card mb-3">
+        <div class="card-body">
+            <div class="d-flex flex-wrap justify-content-between align-items-center gap-3">
+                <div>
+                    <h5 class="card-title mb-1">Consolidated Batch Abstract Excel</h5>
+                    <div class="text-muted small">
+                        Download all completed processing runs across the system, by uploaded file, or for selected batches.
+                    </div>
+                </div>
+
+                <div class="d-flex flex-wrap align-items-center gap-2">
+                    <button type="button"
+                            id="btnDownloadAllAbstractCard"
+                            class="btn btn-sm btn-success text-nowrap"
+                            @(hasCompletedRuns ? "" : "disabled")>
+                        <span class="spinner-border spinner-border-sm d-none me-1" id="spinnerAllAbstractCard" role="status" aria-hidden="true"></span>
+                        Download All Batches Abstract (Excel)
+                    </button>
+
+                    @if (Model.UploadedFiles.Count > 0)
+                    {
+                        <div class="input-group input-group-sm" style="width: auto; min-width: 320px;">
+                            <select id="abstractFileSelect" class="form-select form-select-sm" aria-label="Select uploaded multi-batch file">
+                                @foreach (var f in Model.UploadedFiles)
+                                {
+                                    <option value="@f.FileHash">
+                                        @f.FileName (@f.CompletedBatchCount/@f.BatchCount completed · @f.UploadedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm"))
+                                    </option>
+                                }
+                            </select>
+
+                            <button type="button"
+                                    id="btnDownloadFileAbstract"
+                                    class="btn btn-sm btn-primary text-nowrap">
+                                <span class="spinner-border spinner-border-sm d-none me-1" id="spinnerFileAbstract" role="status" aria-hidden="true"></span>
+                                Download File Abstract
+                            </button>
+                        </div>
+                    }
+
+                    <button type="button"
+                            id="btnDownloadSelectedAbstract"
+                            class="btn btn-sm btn-outline-primary text-nowrap">
+                        <span class="spinner-border spinner-border-sm d-none me-1" id="spinnerSelectedAbstract" role="status" aria-hidden="true"></span>
+                        Download Selected Abstract
+                    </button>
+                </div>
+            </div>
+        </div>
     </div>
 }
 
 <div class="table-responsive">
-    <table class="table table-sm table-striped table-bordered">
+    <table class="table table-sm table-striped table-bordered align-middle">
         <thead class="table-light">
             <tr>
+                @if (showCheckboxes)
+                {
+                    <th style="width: 36px;" class="text-center">
+                        <input class="form-check-input" type="checkbox" id="allBatches" title="Select all batches" />
+                    </th>
+                }
                 <th>Batch</th>
                 <th>Billing date</th>
                 <th>Created</th>
                 <th>Meters</th>
                 <th>Latest run</th>
-                <th>Action</th>
+                <th class="text-end">Action</th>
             </tr>
         </thead>
 
         <tbody>
-            @if (Model.Count == 0)
+            @if (Model.Batches.Count == 0)
             {
                 <tr>
-                    <td colspan="6" class="text-center text-muted">
+                    <td colspan="@(showCheckboxes ? 7 : 6)" class="text-center text-muted">
                         No batches have been uploaded yet.
                     </td>
                 </tr>
             }
             else
             {
-                @foreach (var b in Model)
+                @foreach (var b in Model.Batches)
                 {
-                    <tr>
-                        <td>@b.BatchNumber</td>
+                    var busy = b.LatestRunStatus is RunStatus.Queued or RunStatus.Running;
+                    var unprocessed = b.LatestRunStatus is null;
 
-                        <td>
-                            @(b.BillingDate?.ToString("yyyy-MM-dd") ?? "-")
-                        </td>
+                    <tr>
+                        @if (showCheckboxes)
+                        {
+                            <td class="text-center">
+                                <input class="form-check-input batch-chk"
+                                       type="checkbox"
+                                       name="selectedBatchIds"
+                                       value="@b.Id"
+                                       form="@(canRun ? "processManyForm" : null)"
+                                       data-unprocessed="@(unprocessed ? "true" : "false")"
+                                       data-busy="@(busy ? "true" : "false")" />
+                            </td>
+                        }
+
+                        <td class="fw-semibold">@b.BatchNumber</td>
+
+                        <td>@(b.BillingDate?.ToString("yyyy-MM-dd") ?? "-")</td>
 
                         <td>@b.CreatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm")</td>
 
-                        <td>@b.MeterCount</td>
+                        <td>@b.MeterCount.ToString("N0")</td>
 
                         <td>
-                            @(b.LatestRunStatus?.ToString() ?? "Not processed")
+                            @if (b.LatestRunId is int runId && b.LatestRunStatus is RunStatus st)
+                            {
+                                <a asp-action="Run" asp-route-id="@runId">@st</a>
+                            }
+                            else
+                            {
+                                <span class="text-muted">Not processed</span>
+                            }
                         </td>
 
-                        <td>
-                            <a class="btn btn-sm btn-outline-primary" asp-action="Details" asp-route-id="@b.Id">
+                        <td class="text-end text-nowrap">
+                            <a class="btn btn-sm btn-outline-primary"
+                               asp-action="Details"
+                               asp-route-id="@b.Id">
                                 Open
                             </a>
+
+                            @if (canRun && !busy)
+                            {
+                                <form asp-action="Delete"
+                                      asp-route-id="@b.Id"
+                                      method="post"
+                                      class="d-inline"
+                                      onsubmit="return confirm('Are you sure you want to delete batch @b.BatchNumber and its associated data? This action cannot be undone.');">
+                                    @Html.AntiForgeryToken()
+                                    <button type="submit" class="btn btn-sm btn-outline-danger">
+                                        Delete
+                                    </button>
+                                </form>
+                            }
                         </td>
                     </tr>
                 }
@@ -75,3 +279,211 @@
         </tbody>
     </table>
 </div>
+
+@section Scripts {
+    <script>
+        (function () {
+            const allServers = document.getElementById('allServers');
+            const serverBoxes = document.querySelectorAll('.srv-chk');
+            if (allServers) {
+                allServers.addEventListener('change', () => {
+                    serverBoxes.forEach(c => c.checked = allServers.checked);
+                });
+                serverBoxes.forEach(c => c.addEventListener('change', () => {
+                    allServers.checked = Array.from(serverBoxes).every(x => x.checked);
+                }));
+            }
+
+            const allBatches = document.getElementById('allBatches');
+            const batchBoxes = document.querySelectorAll('.batch-chk');
+            if (allBatches) {
+                allBatches.addEventListener('change', () => {
+                    batchBoxes.forEach(c => c.checked = allBatches.checked);
+                });
+                batchBoxes.forEach(c => c.addEventListener('change', () => {
+                    allBatches.checked = batchBoxes.length > 0 && Array.from(batchBoxes).every(x => x.checked);
+                }));
+            }
+
+            const form = document.getElementById('processManyForm');
+            const btnUnprocessed = document.getElementById('btnProcessUnprocessed');
+
+            if (form) {
+                form.addEventListener('submit', (e) => {
+                    // Do not submit busy batches to StartMany
+                    document.querySelectorAll('.batch-chk[data-busy="true"]').forEach(c => c.checked = false);
+
+                    const checkedBatches = document.querySelectorAll('.batch-chk:checked').length;
+                    const checkedServers = document.querySelectorAll('.srv-chk:checked').length;
+
+                    if (checkedServers === 0) {
+                        e.preventDefault();
+                        alert('Select at least one server.');
+                        return;
+                    }
+                    if (checkedBatches === 0) {
+                        e.preventDefault();
+                        alert('Select at least one non-running batch to process.');
+                    }
+                });
+            }
+
+            if (btnUnprocessed && form) {
+                btnUnprocessed.addEventListener('click', () => {
+                    document.querySelectorAll('.batch-chk').forEach(c => {
+                        c.checked = c.dataset.busy !== 'true' && c.dataset.unprocessed === 'true';
+                    });
+                    if (form.requestSubmit) {
+                        form.requestSubmit();
+                    } else {
+                        form.submit();
+                    }
+                });
+            }
+
+            // Shared Excel download helper with loading spinner and error feedback
+            const abstractUrl = '@Url.Action("DownloadAbstract", "Reports")';
+            const downloadAllUrl = '@Url.Action("DownloadAllBatchesAbstract", "Reports")';
+            const abstractAlert = document.getElementById('abstractAlert');
+
+            function showAbstractError(msg) {
+                if (!abstractAlert) return;
+                abstractAlert.textContent = msg;
+                abstractAlert.classList.remove('d-none');
+                abstractAlert.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            }
+
+            function hideAbstractError() {
+                if (!abstractAlert) return;
+                abstractAlert.classList.add('d-none');
+                abstractAlert.textContent = '';
+            }
+
+            async function triggerExcelDownload(fullUrl, defaultFileName, fallbackErrorMsg, btn, spinner) {
+                hideAbstractError();
+                if (btn) btn.disabled = true;
+                if (spinner) spinner.classList.remove('d-none');
+
+                try {
+                    const response = await fetch(fullUrl, {
+                        method: 'GET',
+                        credentials: 'same-origin'
+                    });
+
+                    const contentType = response.headers.get('content-type') || '';
+                    if (!response.ok || !contentType.includes('spreadsheetml')) {
+                        showAbstractError(fallbackErrorMsg);
+                        return;
+                    }
+
+                    const blob = await response.blob();
+                    let fileName = defaultFileName;
+                    const disposition = response.headers.get('content-disposition');
+                    if (disposition) {
+                        const utfMatch = disposition.match(/filename\*=UTF-8''([^;]+)/i);
+                        const plainMatch = disposition.match(/filename="?([^";]+)"?/i);
+                        if (utfMatch && utfMatch[1]) {
+                            fileName = decodeURIComponent(utfMatch[1]);
+                        } else if (plainMatch && plainMatch[1]) {
+                            fileName = plainMatch[1];
+                        }
+                    }
+
+                    const url = window.URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = fileName;
+                    document.body.appendChild(a);
+                    a.click();
+                    a.remove();
+                    window.URL.revokeObjectURL(url);
+                } catch (err) {
+                    console.error('Excel abstract download failed:', err);
+                    showAbstractError('Network error while generating the Excel abstract report.');
+                } finally {
+                    if (btn) btn.disabled = false;
+                    if (spinner) spinner.classList.add('d-none');
+                }
+            }
+
+            // 1. Download All Completed Batches Abstract (ignores UI checkboxes)
+            const allAbstractTriggers = [
+                {
+                    btn: document.getElementById('btnDownloadAllAbstract'),
+                    spinner: document.getElementById('spinnerAllAbstract')
+                },
+                {
+                    btn: document.getElementById('btnDownloadAllAbstractCard'),
+                    spinner: document.getElementById('spinnerAllAbstractCard')
+                }
+            ];
+
+            allAbstractTriggers.forEach(({ btn, spinner }) => {
+                if (!btn) return;
+                btn.addEventListener('click', () => {
+                    triggerExcelDownload(
+                        downloadAllUrl,
+                        'All_Batches_Abstract.xlsx',
+                        'No completed batch processing runs were found in the system.',
+                        btn,
+                        spinner
+                    );
+                });
+            });
+
+            // 2. Download Abstract by Uploaded Multi-Batch File
+            const btnFileAbstract = document.getElementById('btnDownloadFileAbstract');
+            const spinnerFileAbstract = document.getElementById('spinnerFileAbstract');
+            const fileSelect = document.getElementById('abstractFileSelect');
+
+            if (btnFileAbstract && fileSelect) {
+                btnFileAbstract.addEventListener('click', () => {
+                    const fileHash = fileSelect.value;
+                    if (!fileHash) {
+                        showAbstractError('Select an uploaded file first.');
+                        return;
+                    }
+                    const params = new URLSearchParams();
+                    params.append('fileHash', fileHash);
+                    triggerExcelDownload(
+                        `${abstractUrl}?${params.toString()}`,
+                        'Batch_Abstract.xlsx',
+                        'Unable to generate the file abstract. Ensure at least one batch in that file has completed processing.',
+                        btnFileAbstract,
+                        spinnerFileAbstract
+                    );
+                });
+            }
+
+            // 3. Download Abstract for Checked Batches
+            const btnSelectedAbstract = document.getElementById('btnDownloadSelectedAbstract');
+            const spinnerSelectedAbstract = document.getElementById('spinnerSelectedAbstract');
+
+            if (btnSelectedAbstract) {
+                btnSelectedAbstract.addEventListener('click', () => {
+                    const checked = Array.from(document.querySelectorAll('.batch-chk:checked')).map(c => c.value);
+                    if (checked.length === 0) {
+                        showAbstractError('Select at least one batch from the table to download its abstract.');
+                        return;
+                    }
+                    const params = new URLSearchParams();
+                    checked.forEach(id => params.append('selectedBatchIds', id));
+                    triggerExcelDownload(
+                        `${abstractUrl}?${params.toString()}`,
+                        'Batch_Abstract.xlsx',
+                        'Unable to generate the selected abstract. Ensure at least one selected batch has a completed processing run.',
+                        btnSelectedAbstract,
+                        spinnerSelectedAbstract
+                    );
+                });
+            }
+
+            @if (hasActiveRuns)
+            {
+                <text>
+                setTimeout(() => window.location.reload(), 10000);
+                </text>
+            }
+        })();
+    </script>
+}

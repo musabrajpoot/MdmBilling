@@ -1,4 +1,3 @@
-
 using MdmBilling.Models;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
@@ -19,6 +18,7 @@ public class AppDbContext : IdentityDbContext<ApplicationUser>
     public DbSet<UploadedBatchFile> UploadedBatchFiles => Set<UploadedBatchFile>();
     public DbSet<BatchMeter> BatchMeters => Set<BatchMeter>();
     public DbSet<BatchProcessingRun> BatchProcessingRuns => Set<BatchProcessingRun>();
+    public DbSet<RunBatch> RunBatches => Set<RunBatch>();
     public DbSet<MeterServerMapping> MeterServerMappings => Set<MeterServerMapping>();
     public DbSet<MeterStatusResult> MeterStatusResults => Set<MeterStatusResult>();
     public DbSet<DailyDataAvailability> DailyDataAvailabilities => Set<DailyDataAvailability>();
@@ -69,6 +69,8 @@ public class AppDbContext : IdentityDbContext<ApplicationUser>
             .HasIndex(x => x.Timestamp);
 
         b.Entity<BatchServer>().HasKey(x => new { x.BatchId, x.ServerId });
+
+        b.Entity<RunBatch>().HasKey(x => new { x.RunId, x.BatchId });
 
         // History is never deleted by cascade.
         // SQL Server also rejects multiple cascade paths.

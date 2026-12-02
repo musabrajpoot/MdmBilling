@@ -1,7 +1,7 @@
-using System.Data;
+
 using MdmBilling.Models;
-using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Options;
+using MySqlConnector;
 
 namespace MdmBilling.Services.Udil;
 
@@ -21,72 +21,93 @@ public class UdilReader : IUdilReader
         _log = log;
     }
 
-    public async Task<bool> TestConnectionAsync(
+    // ---------------------------------------------------------
+    // TEST CONNECTION
+    // ---------------------------------------------------------
+
+    public async Task<ConnectionTestResult> TestConnectionAsync(
         Server server,
         CancellationToken ct)
     {
         try
         {
-            await using var connection = _factory.Create(server);
+            await using var con = _factory.Create(server);
+            await con.OpenAsync(ct);
 
-            await connection.OpenAsync(ct);
-
-            await using var command = new SqlCommand(
-                "SELECT 1",
-                connection)
+            await using var cmd = new MySqlCommand("SELECT 1", con)
             {
                 CommandTimeout = _opt.CommandTimeoutSeconds
             };
 
-            await command.ExecuteScalarAsync(ct);
+            await cmd.ExecuteScalarAsync(ct);
 
-            return true;
+            return new ConnectionTestResult(true, null);
         }
-        catch (Exception ex) when (
-            ex is not OperationCanceledException)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _log.LogWarning(
                 ex,
                 "Connection test failed for {Server}",
                 server.Name);
 
-            return false;
+            return new ConnectionTestResult(false, Explain(ex));
         }
     }
+
+    // ---------------------------------------------------------
+    // CHECK METERS
+    // ---------------------------------------------------------
 
     public async Task<ServerCheckResult> CheckMetersAsync(
         Server server,
         IReadOnlyList<string> meterNumbers,
+        DateTime billingDate,
         CancellationToken ct)
     {
         try
         {
-            await using var connection = _factory.Create(server);
+            await using var con = _factory.Create(server);
+            await con.OpenAsync(ct);
 
-            await connection.OpenAsync(ct);
+            var normalizedMeters = meterNumbers
+                .Where(m => !string.IsNullOrWhiteSpace(m))
+                .Select(m => m.Trim())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
 
-            // Find meters that exist on this server.
+            if (normalizedMeters.Count == 0)
+            {
+                return new ServerCheckResult(
+                    server.Id,
+                    true,
+                    null,
+                    new List<MeterCheck>());
+            }
+
+            // 1. Find deployed meters.
             var found = await FindMetersAsync(
-                connection,
-                meterNumbers,
+                con,
+                normalizedMeters,
                 ct);
 
-            // Get online/offline status.
+            // 2. Check online heartbeat.
             var online = await ReadOnlineStatusAsync(
-                connection,
+                con,
                 found,
                 ct);
 
-            // Get daily data availability.
+            // 3. Check billing data for selected batch date.
             var data = await ReadDailyDataAsync(
-                connection,
+                con,
                 found,
+                billingDate,
                 ct);
 
+            // 4. Build results.
             var list = new List<MeterCheck>(
-                meterNumbers.Count);
+                normalizedMeters.Count);
 
-            foreach (var meter in meterNumbers)
+            foreach (var meter in normalizedMeters)
             {
                 if (!found.Contains(meter))
                 {
@@ -95,29 +116,32 @@ public class UdilReader : IUdilReader
                         false,
                         OnlineStatus.NotChecked,
                         DataStatus.NotChecked,
-                        null));
+                        "Meter not found in UDIL deployment records."));
 
                     continue;
                 }
 
                 var onlineStatus = online.TryGetValue(
                     meter,
-                    out var os)
-                    ? os
-                    : OnlineStatus.Unknown;
+                    out var status)
+                    ? status
+                    : OnlineStatus.Offline;
 
-                var dailyData = data.TryGetValue(
+                var dataResult = data.TryGetValue(
                     meter,
-                    out var ds)
-                    ? ds
-                    : (DataStatus.Unknown, (string?)null);
+                    out var dailyResult)
+                    ? dailyResult
+                    : (
+                        DataStatus.Missing,
+                        $"No billing record found for {billingDate:yyyy-MM-dd}."
+                    );
 
                 list.Add(new MeterCheck(
                     meter,
                     true,
                     onlineStatus,
-                    dailyData.Item1,
-                    dailyData.Item2));
+                    dataResult.Item1,
+                    dataResult.Item2));
             }
 
             return new ServerCheckResult(
@@ -126,90 +150,281 @@ public class UdilReader : IUdilReader
                 null,
                 list);
         }
-        catch (Exception ex) when (
-            ex is SqlException or TimeoutException)
+        catch (OperationCanceledException)
         {
-            _log.LogWarning(
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _log.LogError(
                 ex,
-                "Server {Server} could not be read",
+                "Failed to check meters on server {Server}",
                 server.Name);
 
             return new ServerCheckResult(
                 server.Id,
                 false,
-                ex.Message,
+                Explain(ex),
                 Array.Empty<MeterCheck>());
         }
     }
 
-    // =========================================================
-    // DBA QUERY 1
-    // Find which supplied meter numbers exist on this server.
-    // =========================================================
+    // ---------------------------------------------------------
+    // 1. FIND DEPLOYED METERS
+    // Table: udil31.a_equip_meter
+    // Columns: METER_NO, ASSETNO
+    // ---------------------------------------------------------
 
-    private Task<HashSet<string>> FindMetersAsync(
-        SqlConnection connection,
+    private async Task<HashSet<string>> FindMetersAsync(
+        MySqlConnection con,
         IReadOnlyList<string> meters,
         CancellationToken ct)
     {
-        throw new NotImplementedException(
-            "Waiting for the DBA: meter deployment query.");
+        var found = new HashSet<string>(
+            StringComparer.OrdinalIgnoreCase);
+
+        if (meters.Count == 0)
+            return found;
+
+        var meterParams = BuildInClause(meters, "m");
+        var assetParams = BuildInClause(meters, "a");
+
+        var sql = $@"
+            SELECT METER_NO, ASSETNO
+            FROM udil31.a_equip_meter
+            WHERE METER_NO IN ({meterParams.Placeholders})
+               OR ASSETNO IN ({assetParams.Placeholders})";
+
+        await using var cmd = new MySqlCommand(sql, con)
+        {
+            CommandTimeout = _opt.CommandTimeoutSeconds
+        };
+
+        cmd.Parameters.AddRange(meterParams.Parameters);
+        cmd.Parameters.AddRange(assetParams.Parameters);
+
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+
+        while (await reader.ReadAsync(ct))
+        {
+            var meterNo = reader.IsDBNull(0)
+                ? null
+                : Convert.ToString(reader.GetValue(0))?.Trim();
+
+            var assetNo = reader.IsDBNull(1)
+                ? null
+                : Convert.ToString(reader.GetValue(1))?.Trim();
+
+            if (!string.IsNullOrWhiteSpace(meterNo) &&
+                meters.Contains(meterNo, StringComparer.OrdinalIgnoreCase))
+            {
+                found.Add(meterNo);
+            }
+
+            if (!string.IsNullOrWhiteSpace(assetNo) &&
+                meters.Contains(assetNo, StringComparer.OrdinalIgnoreCase))
+            {
+                found.Add(assetNo);
+            }
+        }
+
+        return found;
     }
 
-    // =========================================================
-    // DBA QUERY 2
-    // Read online status and apply the agreed business rule.
-    // =========================================================
+    // ---------------------------------------------------------
+    // 2. READ ONLINE STATUS
+    // Table: monitoring.meter_online_history
+    // Columns: msn, online_at
+    // Rule: Heartbeat within last 24 hours = Online
+    // ---------------------------------------------------------
 
-    private Task<Dictionary<string, OnlineStatus>>
+    private async Task<Dictionary<string, OnlineStatus>>
         ReadOnlineStatusAsync(
-            SqlConnection connection,
+            MySqlConnection con,
             HashSet<string> found,
             CancellationToken ct)
     {
-        throw new NotImplementedException(
-            "Waiting for the DBA: online status query and rule.");
+        var result = new Dictionary<string, OnlineStatus>(
+            StringComparer.OrdinalIgnoreCase);
+
+        if (found.Count == 0)
+            return result;
+
+        var meters = found.ToList();
+        var clause = BuildInClause(meters, "o");
+
+        var sql = $@"
+            SELECT
+                msn,
+                MAX(online_at) AS LastOnlineAt,
+                CASE
+                    WHEN MAX(online_at) >=
+                        DATE_SUB(NOW(), INTERVAL 24 HOUR)
+                    THEN 1
+                    ELSE 0
+                END AS IsOnline
+            FROM monitoring.meter_online_history
+            WHERE msn IN ({clause.Placeholders})
+            GROUP BY msn";
+
+        await using var cmd = new MySqlCommand(sql, con)
+        {
+            CommandTimeout = _opt.CommandTimeoutSeconds
+        };
+
+        cmd.Parameters.AddRange(clause.Parameters);
+
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+
+        while (await reader.ReadAsync(ct))
+        {
+            var msn = Convert.ToString(reader.GetValue(0))?.Trim();
+
+            if (string.IsNullOrWhiteSpace(msn))
+                continue;
+
+            var isOnline = Convert.ToInt32(reader.GetValue(2)) == 1;
+
+            result[msn] = isOnline
+                ? OnlineStatus.Online
+                : OnlineStatus.Offline;
+        }
+
+        return result;
     }
 
-    // =========================================================
-    // DBA QUERY 3
-    // Read daily data and apply the agreed missing-data rule.
-    // =========================================================
+    // ---------------------------------------------------------
+    // 3. READ DAILY BILLING DATA
+    // Table: udil31.billing_data
+    // Columns: msn, meter_datetime
+    // Rule: Check selected batch billing date
+    // ---------------------------------------------------------
 
-    private Task<Dictionary<string, (
-        DataStatus Status,
-        string? Details)>>
+    private async Task<Dictionary<string,
+        (DataStatus Status, string? Details)>>
         ReadDailyDataAsync(
-            SqlConnection connection,
+            MySqlConnection con,
             HashSet<string> found,
+            DateTime billingDate,
             CancellationToken ct)
     {
-        throw new NotImplementedException(
-            "Waiting for the DBA: daily data query and rule.");
+        var result = new Dictionary<string,
+            (DataStatus Status, string? Details)>(
+                StringComparer.OrdinalIgnoreCase);
+
+        if (found.Count == 0)
+            return result;
+
+        var meters = found.ToList();
+        var clause = BuildInClause(meters, "d");
+
+        var startDate = billingDate.Date;
+        var endDate = startDate.AddDays(1);
+
+        var sql = $@"
+            SELECT
+                msn,
+                COUNT(*) AS RecordCount,
+                MAX(meter_datetime) AS LatestMeterDateTime
+            FROM udil31.billing_data
+            WHERE msn IN ({clause.Placeholders})
+              AND meter_datetime >= @StartDate
+              AND meter_datetime < @EndDate
+            GROUP BY msn";
+
+        await using var cmd = new MySqlCommand(sql, con)
+        {
+            CommandTimeout = _opt.CommandTimeoutSeconds
+        };
+
+        cmd.Parameters.AddRange(clause.Parameters);
+
+        cmd.Parameters.Add("@StartDate", MySqlDbType.DateTime)
+            .Value = startDate;
+
+        cmd.Parameters.Add("@EndDate", MySqlDbType.DateTime)
+            .Value = endDate;
+
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+
+        while (await reader.ReadAsync(ct))
+        {
+            var msn = Convert.ToString(reader.GetValue(0))?.Trim();
+
+            if (string.IsNullOrWhiteSpace(msn))
+                continue;
+
+            var count = Convert.ToInt32(reader.GetValue(1));
+
+            var latestDate = reader.IsDBNull(2)
+                ? (DateTime?)null
+                : Convert.ToDateTime(reader.GetValue(2));
+
+            result[msn] = (
+                DataStatus.Available,
+                $"Found {count} billing record(s) for " +
+                $"{billingDate:yyyy-MM-dd}. Latest meter datetime: " +
+                $"{latestDate:yyyy-MM-dd HH:mm:ss}."
+            );
+        }
+
+        return result;
     }
 
-    // Builds safe SQL parameter placeholders for an IN clause.
-    // Never insert meter numbers directly into SQL text.
+    // ---------------------------------------------------------
+    // BUILD PARAMETERIZED IN CLAUSE
+    // ---------------------------------------------------------
+
     private static (
         string Placeholders,
-        SqlParameter[] Parameters)
-        BuildInClause(IReadOnlyList<string> meters)
+        MySqlParameter[] Parameters)
+        BuildInClause(
+            IReadOnlyList<string> meters,
+            string prefix)
     {
         var parameters = meters
             .Select((meter, index) =>
-                new SqlParameter(
-                    $"@m{index}",
-                    SqlDbType.NVarChar,
-                    50)
+                new MySqlParameter(
+                    $"@{prefix}{index}",
+                    MySqlDbType.VarChar)
                 {
                     Value = meter
                 })
             .ToArray();
 
-        var placeholders = string.Join(
-            ",",
-            parameters.Select(p => p.ParameterName));
+        return (
+            string.Join(
+                ",",
+                parameters.Select(p => p.ParameterName)),
+            parameters);
+    }
 
-        return (placeholders, parameters);
+    // ---------------------------------------------------------
+    // ERROR EXPLANATION
+    // ---------------------------------------------------------
+
+    private static string Explain(Exception ex)
+    {
+        if (ex is MySqlException me)
+        {
+            var hint = me.ErrorCode switch
+            {
+                MySqlErrorCode.AccessDenied =>
+                    "Access denied: wrong username or password, " +
+                    "or this user is not allowed to log in from this computer.",
+
+                MySqlErrorCode.UnableToConnectToHost =>
+                    "Cannot connect to the server. Check the IP address, " +
+                    "the port and the firewall.",
+
+                _ => ""
+            };
+
+            return string.IsNullOrEmpty(hint)
+                ? me.Message
+                : $"{hint} ({me.Message})";
+        }
+
+        return ex.Message;
     }
 }

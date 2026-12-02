@@ -362,6 +362,12 @@ body.app {
   --bs-btn-active-border-color: var(--red-d);
   --bs-btn-focus-shadow-rgb: 217, 28, 35;
 }
+.content a.btn-primary,
+.content a.btn-primary:hover,
+.content a.btn-primary:focus,
+.content a.btn-primary:active {
+  color: #fff;
+}
 .content .btn-outline-primary {
   --bs-btn-color: var(--red);
   --bs-btn-border-color: #f3c4c6;

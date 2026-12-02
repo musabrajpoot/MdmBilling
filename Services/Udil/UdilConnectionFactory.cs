@@ -1,7 +1,6 @@
 using MdmBilling.Models;
-using MdmBilling.Services;
-using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Options;
+using MySqlConnector;
 
 namespace MdmBilling.Services.Udil;
 
@@ -10,48 +9,39 @@ public class UdilConnectionFactory
     private readonly CredentialProtector _protector;
     private readonly UdilOptions _opt;
 
-    public UdilConnectionFactory(
-        CredentialProtector protector,
-        IOptions<UdilOptions> options)
+    public UdilConnectionFactory(CredentialProtector protector, IOptions<UdilOptions> options)
     {
         _protector = protector;
         _opt = options.Value;
     }
 
     // The server must be loaded with its Connections.
-    public SqlConnection Create(Server server)
+    public MySqlConnection Create(Server server)
     {
-        var connection = server.Connections
-            .FirstOrDefault(x => x.IsActive)
-            ?? throw new InvalidOperationException(
-                $"Server {server.Name} has no active connection.");
+        var c = server.Connections.FirstOrDefault(x => x.IsActive)
+            ?? throw new InvalidOperationException($"Server {server.Name} has no active connection.");
 
-        var builder = new SqlConnectionStringBuilder
+        var sb = new MySqlConnectionStringBuilder
         {
-            DataSource = connection.Port > 0
-                ? $"{connection.Host},{connection.Port}"
-                : connection.Host,
-
-            InitialCatalog = connection.DatabaseName,
-
-            UserID = connection.Username,
-
-            Password = _protector.Unprotect(
-                connection.EncryptedPassword),
-
-            ConnectTimeout = _opt.ConnectTimeoutSeconds,
-
-            Encrypt = _opt.Encrypt,
-
-            TrustServerCertificate = _opt.TrustServerCertificate,
-
+            Server = server.IpAddress,                       // the IP address from the server form
+            Port = (uint)(c.Port > 0 ? c.Port : 3306),
+            UserID = c.Username,
+            Password = _protector.Unprotect(c.EncryptedPassword),
+            ConnectionTimeout = (uint)_opt.ConnectTimeoutSeconds,
+            DefaultCommandTimeout = (uint)_opt.CommandTimeoutSeconds,
+            UseCompression = _opt.UseCompression,
+            AllowPublicKeyRetrieval = _opt.AllowPublicKeyRetrieval,
             ApplicationName = "MdmBillingMonitor",
-
-            // This is a hint only.
-            // The read-only database login provides the real protection.
-            ApplicationIntent = ApplicationIntent.ReadOnly
+            Pooling = true
         };
 
-        return new SqlConnection(builder.ConnectionString);
+        // The database is optional (SQLyog can connect without one).
+        if (!string.IsNullOrWhiteSpace(c.DatabaseName))
+            sb.Database = c.DatabaseName;
+
+        sb.SslMode = Enum.TryParse<MySqlSslMode>(_opt.SslMode, true, out var ssl)
+            ? ssl : MySqlSslMode.Preferred;
+
+        return new MySqlConnection(sb.ConnectionString);
     }
 }

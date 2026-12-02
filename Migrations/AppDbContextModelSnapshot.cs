@@ -481,6 +481,21 @@ namespace MdmBilling.Migrations
                     b.ToTable("MeterStatusResults");
                 });
 
+            modelBuilder.Entity("MdmBilling.Models.RunBatch", b =>
+                {
+                    b.Property<int>("RunId")
+                        .HasColumnType("int");
+
+                    b.Property<int>("BatchId")
+                        .HasColumnType("int");
+
+                    b.HasKey("RunId", "BatchId");
+
+                    b.HasIndex("BatchId");
+
+                    b.ToTable("RunBatches");
+                });
+
             modelBuilder.Entity("MdmBilling.Models.Server", b =>
                 {
                     b.Property<int>("Id")
@@ -868,6 +883,25 @@ namespace MdmBilling.Migrations
                     b.Navigation("Run");
                 });
 
+            modelBuilder.Entity("MdmBilling.Models.RunBatch", b =>
+                {
+                    b.HasOne("MdmBilling.Models.BillingBatch", "Batch")
+                        .WithMany("RunBatches")
+                        .HasForeignKey("BatchId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("MdmBilling.Models.BatchProcessingRun", "Run")
+                        .WithMany("RunBatches")
+                        .HasForeignKey("RunId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Batch");
+
+                    b.Navigation("Run");
+                });
+
             modelBuilder.Entity("MdmBilling.Models.Server", b =>
                 {
                     b.HasOne("MdmBilling.Models.ServerGroup", "Group")
@@ -959,11 +993,18 @@ namespace MdmBilling.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("MdmBilling.Models.BatchProcessingRun", b =>
+                {
+                    b.Navigation("RunBatches");
+                });
+
             modelBuilder.Entity("MdmBilling.Models.BillingBatch", b =>
                 {
                     b.Navigation("BatchServers");
 
                     b.Navigation("Meters");
+
+                    b.Navigation("RunBatches");
 
                     b.Navigation("Runs");
                 });

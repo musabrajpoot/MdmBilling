@@ -184,26 +184,25 @@ public class DashboardService
     }
 
     // One read-only connection test with a time limit.
-    private async Task<ServerProbe> ProbeAsync(Server server, CancellationToken ct)
-    {
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        cts.CancelAfter(TimeSpan.FromSeconds(10));
-        var sw = Stopwatch.StartNew();
+   private async Task<ServerProbe> ProbeAsync(Server server, CancellationToken ct)
+{
+    using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+    cts.CancelAfter(TimeSpan.FromSeconds(10));
+    var sw = Stopwatch.StartNew();
 
-        try
-        {
-            var ok = await _udil.TestConnectionAsync(server, cts.Token);
-            sw.Stop();
-            return new ServerProbe(ok, (int)sw.ElapsedMilliseconds, DateTime.UtcNow,
-                ok ? null : "Connection failed. See the error log.");
-        }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-        {
-            return new ServerProbe(false, 10000, DateTime.UtcNow, "Timed out after 10 seconds.");
-        }
-        catch (Exception ex)
-        {
-            return new ServerProbe(false, (int)sw.ElapsedMilliseconds, DateTime.UtcNow, ex.Message);
-        }
+    try
+    {
+        var r = await _udil.TestConnectionAsync(server, cts.Token);
+        sw.Stop();
+        return new ServerProbe(r.Ok, (int)sw.ElapsedMilliseconds, DateTime.UtcNow, r.Ok ? null : r.Error);
     }
+    catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+    {
+        return new ServerProbe(false, 10000, DateTime.UtcNow, "Timed out after 10 seconds.");
+    }
+    catch (Exception ex)
+    {
+        return new ServerProbe(false, (int)sw.ElapsedMilliseconds, DateTime.UtcNow, ex.Message);
+    }
+}
 }

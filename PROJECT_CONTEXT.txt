@@ -1,0 +1,426 @@
+MDM BILLING PROJECT - COMPLETE DEVELOPMENT CONTEXT
+Generated: 2026-11-24
+Workspace: D:\MdmBilling
+Purpose: Handoff document for another LLM to understand and debug this project.
+
+1. PROJECT SUMMARY
+------------------
+MdmBilling is an ASP.NET Core MVC application that:
+- Uploads an MDM/export Excel batch containing meter numbers and a batch number.
+- Validates and stores the batch and meter list.
+- Checks each meter against one or more configured MySQL/UDIL servers.
+- Stores online/offline and daily-data availability results.
+- Produces paginated run results and Excel/PDF reports.
+- Provides an operational dashboard, server health checks, user/role management,
+  audit logs, error logs, and email notifications.
+
+The project is currently a net10.0 application using SQL Server for application
+state and MySQL for remote UDIL meter data.
+
+2. TECHNOLOGY STACK
+-------------------
+- Framework: ASP.NET Core MVC, target net10.0
+- Authentication: ASP.NET Core Identity
+- Application database: SQL Server LocalDB
+- EF Core provider: Microsoft.EntityFrameworkCore.SqlServer
+- Remote meter database: MySQL via MySqlConnector
+- Excel import/export: ClosedXML
+- PDF reports: QuestPDF Community license
+- Email: MailKit/MimeKit
+- Logging: Serilog console and rolling file logs
+- Background processing: hosted BackgroundService plus in-memory Channel queue
+- Frontend: Razor views, static CSS/JS and Bootstrap assets
+- File storage: local filesystem outside wwwroot
+
+Packages are declared in MdmBilling.csproj.
+
+3. SECURITY AND CONFIGURATION NOTICE
+------------------------------------
+IMPORTANT: appsettings.json currently contains sensitive configuration values,
+including seed-administrator credentials and SMTP credentials.
+Do not repeat or commit these values. Rotate exposed credentials before
+deployment. Move secrets to environment variables or user/Key Vault secrets.
+
+The application currently uses:
+- App database connection: localdb\MSSQLLocalDB / database MdmBillingApp
+- Data Protection key path: C:\MdmBillingKeys
+- File storage root: C:\MdmBillingData
+- Seed administrator: SeedAdmin section
+- SMTP: enabled with SSL-on-connect
+- UDIL: UseFake=false
+- Real UDIL SQL implementations are still unfinished
+
+appsettings.Development.json only contains logging overrides.
+
+4. STARTUP AND DEPENDENCY INJECTION
+-----------------------------------
+MdmBilling/Program.cs configures:
+- Serilog
+- SQL Server AppDbContext
+- ASP.NET Core Identity
+- 30-minute sliding authentication cookie
+- Secure, HttpOnly cookies
+- ASP.NET Data Protection persisted to a filesystem key directory
+- Audit, server, batch, processing, report, email and dashboard services
+- ProcessingQueue singleton and ProcessingWorker hosted service
+- Fake or real IUdilReader based on Udil:UseFake
+- Global authentication requirement for MVC actions
+- UserStatusFilter, which signs out inactive users and forces password changes
+- Database migration and role/seed administration during startup
+
+Database migrations run automatically in DbSeeder.SeedAsync().
+
+5. DOMAIN MODEL
+---------------
+Main entity groups:
+
+Identity:
+- ApplicationUser
+- IdentityRole and standard ASP.NET Identity tables
+
+Servers:
+- ServerGroup
+- Server
+- DatabaseConnection
+
+Batches:
+- BillingBatch
+- UploadedBatchFile
+- BatchMeter
+- BatchServer
+
+Runs and results:
+- BatchProcessingRun
+- MeterServerMapping
+- MeterStatusResult
+- DailyDataAvailability
+- ServerRunStatus
+
+Reports and logs:
+- GeneratedReport
+- AuditLog
+- ErrorLog
+
+Enums:
+- RunStatus: Queued, Running, Completed, CompletedWithErrors, Failed, Interrupted
+- OnlineStatus: Unknown, Online, Offline, NotChecked
+- DataStatus: Unknown, Available, Missing, NotChecked
+- ServerRunState: Pending, Succeeded, Failed
+- ReportFormat: Excel, Pdf
+
+AppDbContext is defined in D:\MdmBilling\Data\AppDbContext.cs.
+It adds:
+- Unique server group names
+- Unique server names
+- Batch-number index
+- Unique batch/meter pair
+- Composite keys and indexes for run/meter records
+- Restrict delete behavior on application entities to avoid cascade/data-loss paths
+
+Important relationship: BatchServer is a many-to-many join between batches and
+servers, allowing a run to use a user-selected subset of servers.
+
+6. USER AND ROLE MODEL
+----------------------
+Roles are:
+- SuperAdmin
+- OperationalUser
+- ReportViewer
+- Auditor
+
+Role combinations:
+- RunBatches: SuperAdmin, OperationalUser
+- ViewResults: SuperAdmin, OperationalUser, ReportViewer, Auditor
+- DownloadReports: SuperAdmin, OperationalUser, ReportViewer
+- ViewLogs: SuperAdmin, Auditor
+
+Server management and user management require SuperAdmin.
+Batches/results require ViewResults.
+Starting, uploading and deleting batches require RunBatches.
+Logs require ViewLogs.
+Reports require DownloadReports plus either SuperAdmin or
+ApplicationUser.CanDownloadReports.
+
+Password rules:
+- Minimum 10 characters
+- Requires non-alphanumeric characters
+- Five failed attempts triggers a two-minute lockout
+- New users and reset users must change password
+- The last active Super Admin cannot be changed/deactivated
+
+The default administrator is seeded, but MustChangePassword is true.
+
+7. CORE WORKFLOWS
+-----------------
+
+A. Authentication
+1. Account/Login finds a user by email and checks IsActive.
+2. PasswordSignInAsync handles lockout.
+3. Successful login updates LastLoginAt and records an audit event.
+4. Users with MustChangePassword are redirected to ChangePassword.
+5. UserStatusFilter blocks inactive users and forces password changes on
+   every non-Account controller action.
+
+B. Batch upload
+1. OperationalUser or SuperAdmin opens /Batches/Upload.
+2. A batch number and at least one active server must be selected.
+3. The file must be an .xlsx and is copied into memory.
+4. ExcelBatchReader looks for Batch No./Batch Number/Batch and
+   Meter No/Meter Number/Meter/MSN-style columns.
+5. The reader validates that:
+   - the sheet is not empty
+   - required columns exist
+   - meter and batch values are present
+   - batch numbers are consistent
+   - entered batch number matches the Excel batch number
+   - batch number is digits only and cannot start with zero
+6. Duplicate meters in the file are skipped with warnings.
+7. A SHA-256 hash is calculated.
+8. The original file is stored outside wwwroot under C:\MdmBillingData\uploads\
+   with a GUID filename.
+9. BillingBatch, UploadedBatchFile, BatchMeter and BatchServer rows are saved.
+10. The upload is recorded in AuditLog.
+
+C. Starting a run
+1. Existing active Queued/Running runs for the same batch are blocked.
+2. The selected server IDs are validated and saved/updated on BatchServer.
+3. BatchProcessingRun is created with status Queued.
+4. AuditLog records RunStarted.
+5. The run ID is written to ProcessingQueue.
+
+D. Background processing
+1. ProcessingWorker starts and:
+   - changes Running rows to Interrupted
+   - re-enqueues persisted Queued rows
+2. It dequeues run IDs and creates a scoped ProcessingService.
+3. ProcessingService loads batch meters and active selected servers.
+4. It creates ServerRunStatus rows and marks the run Running.
+5. Server checks run in parallel, limited by Processing.MaxParallelServers.
+6. Each server is queried by chunks limited by Processing.ChunkSize.
+7. Each chunk retries up to MaxRetries+1 attempts.
+8. The retry delay is RetryDelaySeconds * attempt.
+9. Results are combined:
+   - meter found on multiple servers uses the lowest server ID
+   - a completely successful run is Completed
+   - any server failures make it CompletedWithErrors
+   - if all servers fail, the run is Failed
+10. MeterServerMapping, MeterStatusResult and DailyDataAvailability are saved.
+11. ServerRunStatus and ErrorLog detail each server outcome.
+
+Queue behavior is in-memory: server restart recovery requeues database Queued
+records and marks previous Running records Interrupted.
+
+E. Report download
+1. Reports are allowed only for Completed or CompletedWithErrors runs.
+2. Existing generated reports are reused if the file still exists.
+3. Otherwise ReportService builds data from saved result tables.
+4. Excel reports contain Summary, Meter Details, Attention List and Server Summary.
+5. PDF reports contain summary, server summary and an attention list.
+6. Generated report metadata and download activity are audited.
+
+F. User management
+- Create generates a 14-character temporary password.
+- Create/reset emails credentials through EmailService.
+- If email delivery fails, the temporary password is returned to the UI for
+  the administrator to distribute manually.
+- The temporary password is never written to AuditLog.
+- Reset clears lockout and forces a password change.
+
+8. UDIL / METER SERVER ACCESS
+-----------------------------
+IUdilReader is implemented by:
+- UdilReader for real MySQL servers
+- FakeUdilReader for test data
+
+UdilConnectionFactory builds a MySQL connection using:
+- server IP address
+- active database connection port
+- database name if supplied
+- username and decrypted password
+- configured timeout, compression, SSL mode and public-key setting
+
+Server passwords are protected with ASP.NET Data Protection using purpose
+"MdmBilling.ServerCredentials.v1".
+
+CRITICAL UNIMPLEMENTED BLOCKER:
+UdilReader.cs contains three NotImplementedException methods:
+- FindMetersAsync
+- ReadOnlineStatusAsync
+- ReadDailyDataAsync
+
+These methods require the DBA-provided UDIL table and column definitions and rules.
+The real reader cannot perform actual meter processing until these are implemented.
+appsettings.json currently sets Udil:UseFake=false, so a real run currently
+selects the unfinished real reader. With fake mode, UdilReader is not used.
+
+FakeUdilReader:
+- Returns successful connection tests
+- Throws fake failures for server names beginning with FAIL
+- Assigns deterministic fake online/data values from meter and server IDs
+- Must never be used for real reports
+
+The real reader is only allowed to execute read-only SQL according to comments,
+and should parameterize every meter number.
+
+9. DASHBOARD AND HEALTH
+-----------------------
+DashboardService calculates:
+- total batches
+- active runs
+- runs in last seven days
+- failed runs in last seven days
+- latest/recent runs
+- recent errors
+
+Home.ServerHealth tests active servers asynchronously, at most four at once.
+Each individual test has a 10-second timeout.
+Results are cached in memory for HealthCacheSeconds.
+The cache is process-local and lost on app restart.
+
+It also calculates 30-day server run history and seven-day averages.
+
+10. CONTROLLERS
+---------------
+- AccountController: login, logout, password change and access-denied
+- HomeController: dashboard and server-health JSON endpoint
+- BatchesController: list, upload, details, run, progress, delete
+- ServersController: create/edit/activate/test server connections
+- ReportsController: Excel/PDF report download
+- UsersController: list/create/edit/activate/deactivate/reset/unlock
+- LogsController: paginated audit and error logs
+- BaseController: exposes current Identity user ID
+
+Run filtering on /Batches/Run:
+- all
+- online
+- offline
+- dataAvailable
+- dataMissing
+- notFound
+- notChecked
+- attention
+
+11. KEY SERVICE FILES
+---------------------
+- Data/AppDbContext.cs
+- Data/DbSeeder.cs
+- Services/AuditService.cs
+- Services/BatchService.cs
+- Services/ProcessingQueue.cs
+- Services/ProcessingWorker.cs
+- Services/ProcessingService.cs
+- Services/ServerService.cs
+- Services/ReportService.cs
+- Services/DashboardService.cs
+- Services/UserService.cs
+- Services/EmailService.cs
+- Services/UserStatusFilter.cs
+- Services/ExcelBatchReader.cs
+- Services/FileStorage.cs
+- Services/CredentialProtector.cs
+- Services/ResultQueries.cs
+- Services/Udil/UdilReader.cs
+- Services/Udil/UdilConnectionFactory.cs
+- Services/Reports/ExcelReportWriter.cs
+- Services/Reports/PdfReportWriter.cs
+
+12. VIEWS
+---------
+Razor views are organized by controller:
+- Views/Account
+- Views/Batches
+- Views/Home
+- Views/Logs
+- Views/Servers
+- Views/Shared
+- Views/Users
+
+Static assets are in wwwroot/css, wwwroot/js and wwwroot/lib.
+
+13. STORAGE AND FILES
+---------------------
+- Uploaded Excel files: C:\MdmBillingData\uploads\YYYYMM\
+- Generated reports: C:\MdmBillingData\reports\YYYYMM\
+- Data Protection keys: C:\MdmBillingKeys
+- Application rolling logs: D:\MdmBilling\logs\
+- Bin/obj artifacts must not be edited manually
+
+FileStorage.Resolve protects relative paths from escaping the configured root.
+
+14. DATABASE MIGRATIONS
+-----------------------
+Migration files exist in D:\MdmBilling\Migrations:
+- 20261117054211_InitialCreate
+- 20261118082149_ServerGroupOptional
+- 20261118104644_BatchServers
+- 20261123094843_InitialCreatetwo
+
+Startup calls Database.MigrateAsync(), so migrations are applied automatically.
+
+15. BUILD AND CURRENT VERIFIED STATUS
+------------------------------------
+Verified command:
+dotnet build --no-restore
+
+Result:
+- Build succeeded
+- 0 warnings
+- 0 errors
+- Target output: bin\Debug\net10.0\MdmBilling.dll
+
+This confirms compilation only. It does not verify real UDIL queries or database
+connectivity.
+
+16. MOST LIKELY DEBUGGING AREAS
+-------------------------------
+1. UdilReader real SQL is not implemented.
+2. appsettings.json is currently set for real UDIL while implementation is absent.
+   Set Udil:UseFake=true for fake testing or implement DBA queries.
+3. Secrets in appsettings.json must be rotated and moved to secure configuration.
+4. ProcessingQueue is process-local, so runs can be lost unless the database
+   recovery logic is sufficient.
+5. ProcessingWorker recovery may need stronger cancellation and crash recovery
+   behavior for production.
+6. ProcessingService uses a shared DbContext and serializes database writes;
+   concurrent server work itself is safe, but SQL context updates are locked.
+7. Batch upload transaction boundaries: batch metadata and file storage should
+   be reviewed together for cleanup on partial failures.
+8. Batch deletion manually executes delete queries and only deletes database
+   records; review whether uploaded/report physical files must also be removed.
+9. Real UDIL DB rules and column names are unknown.
+10. Dashboard cache and processing health are memory-only and per process.
+11. Deleting a server or historical entities is intentionally restricted.
+
+17. REQUIRED DBA INPUT BEFORE REAL PRODUCTION USE
+-------------------------------------------------
+Obtain and implement:
+- meter deployment/table query
+- exact meter number column and table
+- online/offline status table/column
+- online/offline status rule
+- billing/daily data table/column
+- available/missing rule
+- billing date or data-date rule
+- server/database names and account permissions
+- whether one connection can access one regional database or many databases
+- expected meter number formatting and leading-zero behavior
+
+Then replace the three NotImplementedException methods in
+Services/Udil/UdilReader.cs with parameterized SELECT queries.
+Never concatenate meter values into SQL strings.
+
+18. SAFE INITIAL DEBUGGING PLAN
+-------------------------------
+1. Set Udil:UseFake=true in local configuration or environment variables.
+2. Confirm SQL Server LocalDB migrations and seed run.
+3. Log in with a test account and force a password change.
+4. Create an active test server. Server name FAIL-1 exercises fake failure.
+5. Prepare an .xlsx containing Batch No. and Meter No. columns.
+6. Upload and verify batch, meters and selected servers.
+7. Start a run and verify Queued -> Running -> terminal status.
+8. Verify each result filter and report export.
+9. Review Serilog files and database AuditLog/ErrorLog.
+10. Implement and test the real UDIL queries in a read-only test environment.
+11. Disable fake mode only after real server test passes.
+
+END OF PROJECT CONTEXT
